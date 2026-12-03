@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { parsePeers } from './register'
+import { fitRows, parsePeers } from './register'
 
 const NOW = Date.parse('2026-12-03T18:00:00Z')
 const LIMITS = [
@@ -46,16 +46,32 @@ test('a window whose reset has passed shows a dash, not the old figure', async (
   await ui.unmount()
 })
 
-test('the session registry is read into names and busy flags, oldest first', () => {
-  const peers = parsePeers([
-    JSON.stringify({ name: 'Songs', status: 'idle', startedAt: 2, cwd: '/a/songs', hostSessionId: 'local_abc-123' }),
-    JSON.stringify({ status: 'busy', startedAt: 1, cwd: '/Users/x/project' }),
-    '{ half written',
-  ])
+const MIN = 60 * 1000
+
+test('the session registry is read into names and busy flags, oldest first; an hour unused drops a session', () => {
+  const peers = parsePeers(
+    [
+      JSON.stringify({ name: 'Songs', status: 'idle', startedAt: 2, statusUpdatedAt: NOW - 59 * MIN, cwd: '/a/songs', hostSessionId: 'local_abc-123' }),
+      JSON.stringify({ status: 'busy', startedAt: 1, statusUpdatedAt: NOW - 300 * MIN, cwd: '/Users/x/project' }),
+      JSON.stringify({ name: 'Old', status: 'idle', startedAt: 3, statusUpdatedAt: NOW - 61 * MIN }),
+      '{ half written',
+    ],
+    NOW,
+  )
   expect(peers).toEqual([
-    { name: 'project', isBusy: true, startedAt: 1 },
-    { name: 'Songs', isBusy: false, startedAt: 2, link: 'claude://code/continue?session=local_abc-123' },
+    { name: 'project', isBusy: true, startedAt: 1, activeAt: NOW - 300 * MIN },
+    { name: 'Songs', isBusy: false, startedAt: 2, activeAt: NOW - 59 * MIN, link: 'claude://code/continue?session=local_abc-123' },
   ])
+})
+
+test('at most two rows of sessions: the working and most recently used stay, in order, with +N for the rest', () => {
+  // Each label is 8 columns ("○ abcdef"), so 12 wide with its chrome: two fit a 30-column row with room left for "+N".
+  const p = (name: string, activeAt: number, isBusy = false) => ({ name, isBusy, startedAt: activeAt, activeAt })
+  const all = [p('aaaaaa', 1, true), p('bbbbbb', 2), p('cccccc', 3), p('dddddd', 4), p('eeeeee', 5), p('ffffff', 6)]
+  expect(fitRows(all.slice(0, 4), 30)).toEqual({ shown: all.slice(0, 4), hidden: 0 })
+  const { shown, hidden } = fitRows(all, 30)
+  expect(shown.map(s => s.name)).toEqual(['aaaaaa', 'dddddd', 'eeeeee', 'ffffff'])
+  expect(hidden).toBe(2)
 })
 
 test('each active session is a blue button that opens that session', async ($, on) => {
@@ -63,8 +79,8 @@ test('each active session is a blue button that opens that session', async ($, o
   let opened: readonly string[] = []
   on('process.run', (_, e) => ((opened = (e as { argv: readonly string[] }).argv), { value: { exitCode: 0, stdout: '', stderr: '' } }) as never)
   const PEERS = [
-    { name: 'Songs', isBusy: false, startedAt: 1, link: 'claude://code/continue?session=local_abc' },
-    { name: 'Band', isBusy: true, startedAt: 2 },
+    { name: 'Songs', isBusy: false, startedAt: 1, activeAt: 1, link: 'claude://code/continue?session=local_abc' },
+    { name: 'Band', isBusy: true, startedAt: 2, activeAt: 2 },
   ]
   on('state.get', (_, e) => ({ value: { value: (e as { key: string }).key === 'peers' ? PEERS : LIMITS, version: 1 } }) as never)
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })

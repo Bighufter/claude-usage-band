@@ -10,6 +10,9 @@ const peers = atom({ plugin: 'usage-band', key: 'peers' } as const, [] as Peer[]
 // can change; a session that crashed leaves its file behind until Claude Code cleans it up. Upgrade if the mod
 // API ever lists the machine's sessions. The .key files beside them hold tokens and are never read.
 const POLL_MS = 5000
+// A waiting session leaves the band after an hour without use; a working one always shows.
+const IDLE_MS = 60 * 60 * 1000
+const MAX_ROWS = 2
 
 // Rows this band replaces (the user asked for the old band to be gone).
 const HIDDEN = new Set(['ponytail', 'session-band'])
@@ -43,22 +46,63 @@ const bar = (pct: number, w: number) => {
     <rect width="${fill}" height="6" rx="3" fill="${BLUE}"/></svg>`
 }
 
-export function parsePeers(texts: readonly string[]): Peer[] {
+const num = (v: unknown) => (typeof v === 'number' ? v : undefined)
+
+export function parsePeers(texts: readonly string[], now: number): Peer[] {
   const out: Peer[] = []
   for (const text of texts) {
     try {
-      const d = JSON.parse(text) as { name?: unknown; cwd?: unknown; status?: unknown; startedAt?: unknown; hostSessionId?: unknown }
+      const d = JSON.parse(text) as Record<string, unknown>
       const folder = typeof d.cwd === 'string' ? (d.cwd.split('/').filter(Boolean).pop() ?? '') : ''
       const name = typeof d.name === 'string' && d.name.trim() ? d.name.trim() : folder || 'Session'
       // The desktop app opens a Code session from claude://code/continue?session=<its local_ id>.
       const id = typeof d.hostSessionId === 'string' && /^local_[A-Za-z0-9-]{1,64}$/.test(d.hostSessionId) ? d.hostSessionId : ''
-      const peer: Peer = { name, isBusy: d.status === 'busy', startedAt: typeof d.startedAt === 'number' ? d.startedAt : 0 }
+      const startedAt = num(d.startedAt) ?? 0
+      const activeAt = num(d.statusUpdatedAt) ?? num(d.updatedAt) ?? startedAt
+      const isBusy = d.status === 'busy'
+      if (!isBusy && now - activeAt > IDLE_MS) continue
+      const peer: Peer = { name, isBusy, startedAt, activeAt }
       out.push(id ? { ...peer, link: `claude://code/continue?session=${id}` } : peer)
     } catch {
       // a file caught mid-write is read again on the next poll
     }
   }
   return out.sort((a, b) => a.startedAt - b.startedAt)
+}
+
+export const peerLabel = (p: Peer) => `${p.isBusy ? '●' : '○'} ${p.name}`
+
+// shortcut: estimates each button as its label plus 4 columns of chrome, as the surface wraps them; a desktop's
+// proportional font can make the real rows differ a little. Upgrade if the surface ever reports wrapped rows.
+const rowsNeeded = (widths: readonly number[], columns: number) => {
+  let rows = 1
+  let x = 0
+  for (const raw of widths) {
+    const w = Math.min(raw, columns)
+    if (x > 0 && x + 1 + w > columns) {
+      rows++
+      x = w
+    } else x = x > 0 ? x + 1 + w : w
+  }
+  return rows
+}
+
+// The sessions that fit in MAX_ROWS rows, kept in their own order, with room for a "+N" for the rest.
+// When not all fit, working sessions win, then the most recently used.
+export function fitRows(all: readonly Peer[], columns: number): { shown: Peer[]; hidden: number } {
+  const width = (p: Peer) => peerLabel(p).length + 4
+  const rank = [...all].sort((a, b) => Number(b.isBusy) - Number(a.isBusy) || b.activeAt - a.activeAt)
+  const fits = (kept: ReadonlySet<Peer>) => {
+    const ws = all.filter(p => kept.has(p)).map(width)
+    const rest = all.length - kept.size
+    return rowsNeeded(rest ? [...ws, `+${rest}`.length] : ws, columns) <= MAX_ROWS
+  }
+  const kept = new Set<Peer>()
+  for (const p of rank) {
+    kept.add(p)
+    if (!fits(kept)) kept.delete(p)
+  }
+  return { shown: all.filter(p => kept.has(p)), hidden: all.length - kept.size }
 }
 
 export const register: Register = on => {
@@ -74,7 +118,7 @@ export const register: Register = on => {
       const entries = await $.fs.list(dir).catch(() => [])
       const files = entries.filter(f => f.kind === 'file' && f.name.endsWith('.json'))
       const texts = await Promise.all(files.map(f => $.fs.read(`${dir}/${f.name}`).then(String).catch(() => '')))
-      const found = parsePeers(texts)
+      const found = parsePeers(texts, await $.clock.now())
       await update($, peers, old => (JSON.stringify(old) === JSON.stringify(found) ? old : found))
     }
     await refresh()
@@ -96,7 +140,7 @@ export const register: Register = on => {
     if (e.props.hasSurvey) return next(e)
 
     const all = await read($, limits)
-    const sessions = await read($, peers)
+    const { shown, hidden } = fitRows(await read($, peers), e.props.bodyColumns - 2)
     const now = await $.clock.now()
     const ui = $.ui.resolve(e)
     const { Box, Button, Text } = ui
@@ -136,24 +180,25 @@ export const register: Register = on => {
           )
         })}
       </Box>
-      {sessions.length ? (
+      {shown.length ? (
         <Box flexDirection="row" flexWrap="wrap" columnGap={1} rowGap={1}>
-          {sessions.map((p, i) =>
+          {shown.map((p, i) =>
             p.link ? (
               // The app's own filled button: its exact size and rounding (a Box can have neither); the app picks its colour.
               // The desktop app only follows https links, so the press hands claude:// to macOS, which opens the session.
               // The keyed Box is what a hover is tracked on: the label turns blue under the pointer.
               <Box key={`s${i}`} flexShrink={1}>
                 <Button key={`open-${p.link}`} variant="primary" hover={{ color: BLUE }} onPress={() => $.process.run(['/usr/bin/open', p.link as string]).catch(() => $.ui.toast(`Could not open ${p.name}`))}>
-                  {`${p.isBusy ? '●' : '○'} ${p.name}`}
+                  {peerLabel(p)}
                 </Button>
               </Box>
             ) : (
               <Box key={`s${i}`} backgroundColor={BLUE} paddingX={1} flexShrink={1}>
-                <Text color={WHITE} wrap="truncate-end">{`${p.isBusy ? '●' : '○'} ${p.name}`}</Text>
+                <Text color={WHITE} wrap="truncate-end">{peerLabel(p)}</Text>
               </Box>
             ),
           )}
+          {hidden ? <Text dimColor>{`+${hidden}`}</Text> : null}
         </Box>
       ) : null}
       </Box>
