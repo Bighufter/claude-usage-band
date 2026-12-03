@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { parsePeers } from './register'
 
 const NOW = Date.parse('2026-12-03T18:00:00Z')
 const LIMITS = [
@@ -42,5 +43,36 @@ test('a window whose reset has passed shows a dash, not the old figure', async (
   expect((await ui.findAll({ type: 'Text', text: /^4% used$/ })).length).toBe(0)
   expect((await ui.findAll({ type: 'Text', text: /^Resets at/ })).length).toBe(0)
   expect((await ui.findAll({ type: 'Text', text: /^11% used$/ })).length).toBe(1)
+  await ui.unmount()
+})
+
+test('the session registry is read into names and busy flags, oldest first', () => {
+  const peers = parsePeers([
+    JSON.stringify({ name: 'Songs', status: 'idle', startedAt: 2, cwd: '/a/songs', hostSessionId: 'local_abc-123' }),
+    JSON.stringify({ status: 'busy', startedAt: 1, cwd: '/Users/x/project' }),
+    '{ half written',
+  ])
+  expect(peers).toEqual([
+    { name: 'project', isBusy: true, startedAt: 1 },
+    { name: 'Songs', isBusy: false, startedAt: 2, link: 'claude://code/continue?session=local_abc-123' },
+  ])
+})
+
+test('each active session is a blue button that opens that session', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  let opened: readonly string[] = []
+  on('process.run', (_, e) => ((opened = (e as { argv: readonly string[] }).argv), { value: { exitCode: 0, stdout: '', stderr: '' } }) as never)
+  const PEERS = [
+    { name: 'Songs', isBusy: false, startedAt: 1, link: 'claude://code/continue?session=local_abc' },
+    { name: 'Band', isBusy: true, startedAt: 2 },
+  ]
+  on('state.get', (_, e) => ({ value: { value: (e as { key: string }).key === 'peers' ? PEERS : LIMITS, version: 1 } }) as never)
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.findAll({ type: 'Text', text: /Band$/ })).length).toBe(1)
+  const buttons = await ui.findAll({ type: 'Button' })
+  expect(buttons.length).toBe(1)
+  expect(buttons[0]?.text).toBe('○ Songs')
+  await ui.press(buttons[0])
+  expect(opened).toEqual(['/usr/bin/open', 'claude://code/continue?session=local_abc'])
   await ui.unmount()
 })

@@ -1,6 +1,6 @@
 {
   "name": "usage-band",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Band above the prompt: the current-session and weekly usage limits side by side; hides the ponytail and session-band rows.",
   "types": "./types/index.d.ts"
 }
