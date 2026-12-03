@@ -23,5 +23,3 @@ From a shell:
 ```bash
 claude plugin install usage-band --marketplace Bighufter/claude-usage-band
 ```
-
-The repository is private: you need access to it on GitHub, and GitHub set up on your computer.
