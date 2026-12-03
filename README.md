@@ -1,5 +1,9 @@
 # usage-band
 
+![The band: usage meters for the current session and this week, with a button for each running session](assets/band.svg)
+
+*Illustration with made-up session names and figures.*
+
 A Claude Code mod that puts your usage limits in the band above the prompt, side by side: **Current session** (the five-hour window) on the left and **This week** (the seven-day window) on the right. Each shows its label, when it resets, a blue meter and the percentage used. The figures are live: they come from the rate-limit windows Claude Code reports, and update whenever a window moves a whole point. Before the first reading, and after a window has reset, a window shows a dash.
 
 Under the meters, every Claude Code session running on this Mac gets its own button, side by side, with ● while it is working and ○ while it waits for you. Pressing a button opens that session in the Claude desktop app. The list comes from Claude Code's own session registry (`~/.claude/sessions/*.json`), an internal format that may change; the `.key` files beside it are never read.
