@@ -1,0 +1,5 @@
+{
+  "name": "claude-usage-band",
+  "owner": { "name": "Bighufter" },
+  "plugins": [{ "name": "usage-band", "source": "./" }]
+}
